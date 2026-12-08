@@ -1,29 +1,43 @@
 appId: __APP_PKG__
 ---
 # Generic Baseline UI Stress Flow (Maestro Engine)
-# Tự động điều hướng và stress các thành phần UI phổ biến
+# Tự động vượt Permission / Consent / Onboarding rồi stress UI cơ bản
 
-# 1. Khởi động ứng dụng (không kill app để tránh trigger quảng cáo lại)
+# 1. Khởi động ứng dụng (giữ state hiện tại)
 - launchApp:
     stopApp: false
 
 # 2. Xử lý cấp quyền Android Runtime (nếu có popup)
 - runFlow:
     when:
-      visible: ".*While using the app.*|.*Only this time.*|.*Allow.*"
+      visible: "While using the app|Only this time|Allow|Trong khi dùng ứng dụng|Cho phép"
     commands:
       - tapOn:
-          text: ".*While using the app.*|.*Allow.*"
+          text: "While using the app|Only this time|Allow|Trong khi dùng ứng dụng|Cho phép"
 
-# 3. Stress click thử nghiệm (chống double-click Gate E23)
+# 3. Xử lý dialog Consent / GDPR (nếu có)
+- runFlow:
+    when:
+      visible: "Consent|Accept|Accept all|I agree|Đồng ý|Chấp nhận"
+    commands:
+      - tapOn:
+          text: "Consent|Accept|Accept all|I agree|Đồng ý|Chấp nhận"
+
+# 4. Xử lý nút Onboarding phổ biến (nếu có)
+- runFlow:
+    when:
+      visible: "Skip|Get Started|Continue|Next|Done|Bỏ qua|Tiếp tục"
+    commands:
+      - tapOn:
+          text: "Skip|Get Started|Continue|Next|Done|Bỏ qua|Tiếp tục"
+
+# 5. Stress tương tác cơ bản + Backstack Pop
 - tapOn:
     point: "50%,50%"
 - waitForAnimationToEnd
-
-# 4. Stress Backstack Pop
 - back
 - waitForAnimationToEnd
 
-# 5. Xác nhận app vẫn sống bình thường sau tương tác
+# 6. Xác nhận app vẫn sống bình thường sau tương tác
 - assertVisible:
     text: ".*"

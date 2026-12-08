@@ -37,8 +37,9 @@ bash hunt.sh -d /path/to/project --perf
 # Chạy nhanh bộ Perf-critical cases (03, 08, 11, 12, 15 + Maestro) với Perfetto
 bash hunt.sh -d /path/to/project -m perf
 
-# Chỉ định thiết bị cụ thể / Chỉ sinh script không chạy
+# Chỉ định thiết bị cụ thể / Sinh nháp .maestro từ android layout / Chỉ sinh script
 bash hunt.sh -d /path/to/project --device emulator-5554 --perf
+bash hunt.sh -d /path/to/project --draft-maestro
 bash hunt.sh -d /path/to/project --generate-only
 ```
 

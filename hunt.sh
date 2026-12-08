@@ -10,6 +10,8 @@ TARGET_DIR="."
 MODE="all"          # all, maestro, adb, perf
 ENABLE_PERF=0
 GENERATE_ONLY=0
+DRAFT_MAESTRO=0
+NO_BOOTSTRAP=0
 KEEP_LOGS=0
 DEVICE_OVERRIDE="${ANDROID_SERIAL:-}"
 
@@ -24,6 +26,8 @@ print_help() {
     echo "  -m, --mode <mode>      Chế độ: 'all' (Mặc định), 'maestro', 'adb', 'perf'"
     echo "      --perf             Bật Perfetto systemtrace + trace_processor + auto heapdump"
     echo "      --device <serial>  Chỉ định serial thiết bị / emulator / remote device"
+    echo "      --no-bootstrap     Bỏ qua bước tự vượt Permission/Consent/Onboarding bằng android layout"
+    echo "      --draft-maestro    Dùng android layout sinh nháp .maestro/ vào dự án rồi thoát"
     echo "      --keep-logs        Giữ lại logs/subagent cũ (mặc định sẽ dọn sạch trước khi chạy)"
     echo "      --generate-only    Chỉ sinh scripts/subagent/*.sh, không chạy trên máy"
     echo "  -h, --help             Hiển thị hướng dẫn sử dụng"
@@ -57,6 +61,14 @@ while [[ $# -gt 0 ]]; do
             ;;
         --keep-logs)
             KEEP_LOGS=1
+            shift
+            ;;
+        --no-bootstrap)
+            NO_BOOTSTRAP=1
+            shift
+            ;;
+        --draft-maestro)
+            DRAFT_MAESTRO=1
             shift
             ;;
         --generate-only)
@@ -178,6 +190,20 @@ if [ "$GENERATE_ONLY" = "0" ] && [ "$APP_INSTALLED" = "False" ]; then
     echo "WARNING: Package '$PACKAGE_ID' chưa thấy cài trên thiết bị '$DEVICE_ID' (có thể cài bằng 'android run' hoặc './gradlew installDebug')."
 fi
 
+# Nếu --draft-maestro: dùng `android layout` sinh nháp `.maestro/` vào dự án rồi thoát
+if [ "$DRAFT_MAESTRO" = "1" ]; then
+    echo ""
+    echo "[2/4] Đang inspect UI bằng 'android layout' để sinh nháp $TARGET_DIR/.maestro/..."
+    if [ "$NO_BOOTSTRAP" = "0" ]; then
+        python3 "$BOT_DIR/scripts/core/layout_helper.py" bootstrap --package "$PACKAGE_ID" ${DEVICE_ID:+--device "$DEVICE_ID"} >/dev/null 2>&1 || true
+    fi
+    python3 "$BOT_DIR/scripts/core/layout_helper.py" draft-maestro \
+        --output-dir "$TARGET_DIR/.maestro" --package "$PACKAGE_ID" \
+        ${DEVICE_ID:+--device "$DEVICE_ID"}
+    echo "✅ Đã sinh nháp tại $TARGET_DIR/.maestro/ (bạn có thể tinh chỉnh rồi chạy '-m maestro --perf')."
+    exit 0
+fi
+
 # Nếu chỉ --generate-only thì sinh script rồi thoát
 if [ "$GENERATE_ONLY" = "1" ]; then
     echo ""
@@ -186,6 +212,7 @@ if [ "$GENERATE_ONLY" = "1" ]; then
     GEN_ARGS=("$TARGET_DIR" --output-dir "$TARGET_DIR/scripts/subagent")
     [ -n "$DEVICE_ID" ] && GEN_ARGS+=(--device "$DEVICE_ID")
     [ "$ENABLE_PERF" = "1" ] && GEN_ARGS+=(--perf)
+    [ "$NO_BOOTSTRAP" = "1" ] && GEN_ARGS+=(--no-bootstrap)
     python3 "$BOT_DIR/scripts/generate_tests.py" "${GEN_ARGS[@]}"
     echo "✅ Hoàn tất sinh kịch bản (chưa thực thi trên thiết bị)."
     exit 0
@@ -231,6 +258,7 @@ if [ "$MODE" = "all" ] || [ "$MODE" = "adb" ] || [ "$MODE" = "perf" ]; then
     GEN_ARGS=("$TARGET_DIR" --output-dir "$TARGET_DIR/scripts/subagent")
     [ -n "$DEVICE_ID" ] && GEN_ARGS+=(--device "$DEVICE_ID")
     [ "$ENABLE_PERF" = "1" ] && GEN_ARGS+=(--perf)
+    [ "$NO_BOOTSTRAP" = "1" ] && GEN_ARGS+=(--no-bootstrap)
     python3 "$BOT_DIR/scripts/generate_tests.py" "${GEN_ARGS[@]}"
 
     if [ "$MODE" = "perf" ]; then

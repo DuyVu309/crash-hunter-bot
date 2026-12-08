@@ -18,6 +18,8 @@ CASE_ID="__CASE_ID__"
 DEVICE_ID="__DEVICE_ID__"
 ADB="adb __DEVICE_PARAM__"
 PERF_PROFILER="__PERF_PROFILER__"
+LAYOUT_HELPER="__LAYOUT_HELPER__"
+AUTO_BOOTSTRAP="${AUTO_BOOTSTRAP:-__AUTO_BOOTSTRAP__}"
 ENABLE_PERF="${ENABLE_PERF:-__ENABLE_PERF__}"
 PERF_CASES="${PERF_CASES:-03_background_resume_stress,08_gesture_seek_swipe,11_tab_switch_fury,12_long_list_fling_memory,15_low_memory_chaos}"
 MUTATES_SETTINGS="__MUTATES_SETTINGS__"
@@ -76,6 +78,25 @@ echo "Starting $CASE_ID: __CASE_NAME__ (Target: $SCREEN_W x $SCREEN_H)"
 $ADB logcat -c
 $ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
 sleep 2
+
+# Tự động vượt Permission / Consent / Onboarding & lấy tọa độ UI thật qua `android layout`
+if [ "$AUTO_BOOTSTRAP" = "1" ] && [ -f "$LAYOUT_HELPER" ]; then
+  python3 "$LAYOUT_HELPER" bootstrap --package "$APP_PKG" ${DEVICE_ID:+--device "$DEVICE_ID"} >/dev/null 2>&1 || true
+fi
+if [ -f "$LAYOUT_HELPER" ]; then
+  eval "$(python3 "$LAYOUT_HELPER" resolve --shell --package "$APP_PKG" ${DEVICE_ID:+--device "$DEVICE_ID"} 2>/dev/null || true)"
+fi
+
+SCROLL_X="${LH_SCROLL_X:-$X_CENTER}"
+SCROLL_TOP="${LH_SCROLL_TOP:-$Y_TOP}"
+SCROLL_BOTTOM="${LH_SCROLL_BOTTOM:-$Y_BOTTOM}"
+SEEK_LEFT="${LH_SEEK_LEFT:-$X_LEFT}"
+SEEK_RIGHT="${LH_SEEK_RIGHT:-$X_RIGHT}"
+SEEK_Y="${LH_SEEK_Y:-$Y_BOTTOM}"
+PRIMARY_X="${LH_PRIMARY_X:-$X_CENTER}"
+PRIMARY_Y="${LH_PRIMARY_Y:-$Y_CENTER}"
+TAB_COORDS="${LH_TABS:-}"
+
 $ADB shell dumpsys meminfo "$APP_PKG" > "$LOG_DIR/${CASE_ID}_mem_before.txt"
 $ADB shell dumpsys gfxinfo "$APP_PKG" reset > /dev/null 2>&1 || true
 
@@ -196,13 +217,13 @@ $ADB shell monkey -p "$APP_PKG" \\
 sleep 2
 for i in {1..10}; do
   # Interact on primary screen then background & resume rapidly
-  $ADB shell input tap $X_CENTER $Y_CENTER
+  $ADB shell input tap $PRIMARY_X $PRIMARY_Y
   sleep 1
   $ADB shell input keyevent KEYCODE_HOME
   sleep 1
   $ADB shell monkey -p "$APP_PKG" -c android.intent.category.LAUNCHER 1
   sleep 1
-  $ADB shell input swipe $X_CENTER $Y_BOTTOM $X_CENTER $Y_TOP 150
+  $ADB shell input swipe $SCROLL_X $SCROLL_BOTTOM $SCROLL_X $SCROLL_TOP 150
   sleep 1
 done""",
         ),
@@ -228,7 +249,7 @@ for i in {1..15}; do
   sleep 0.15
   $ADB shell input tap $X_RIGHT $Y_TOP_BAR
   sleep 0.3
-  $ADB shell input tap $X_CENTER $Y_CENTER
+  $ADB shell input tap $PRIMARY_X $PRIMARY_Y
   sleep 0.3
 done""",
         ),
@@ -253,7 +274,7 @@ $ADB shell input keyevent KEYCODE_BACK""",
             """$ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
 sleep 2
 for i in {1..25}; do
-  $ADB shell input tap $X_CENTER $Y_CENTER
+  $ADB shell input tap $PRIMARY_X $PRIMARY_Y
   sleep 0.3
   $ADB shell input keyevent KEYCODE_BACK
   sleep 0.2
@@ -268,14 +289,14 @@ done""",
             False,
             """$ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
 sleep 2
-$ADB shell input tap $X_CENTER $Y_CENTER
+$ADB shell input tap $PRIMARY_X $PRIMARY_Y
 sleep 2
 for i in {1..20}; do
   $ADB shell input tap $X_CENTER $Y_BOTTOM_BAR
   sleep 0.2
-  $ADB shell input swipe $X_LEFT $Y_BOTTOM $X_RIGHT $Y_BOTTOM 80
+  $ADB shell input swipe $SEEK_LEFT $SEEK_Y $SEEK_RIGHT $SEEK_Y 80
   sleep 0.1
-  $ADB shell input swipe $X_RIGHT $Y_BOTTOM $X_LEFT $Y_BOTTOM 80
+  $ADB shell input swipe $SEEK_RIGHT $SEEK_Y $SEEK_LEFT $SEEK_Y 80
   sleep 0.1
 done""",
         ),
@@ -296,7 +317,7 @@ done""",
             False,
             """$ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
 sleep 2
-$ADB shell input tap $X_CENTER $Y_CENTER
+$ADB shell input tap $PRIMARY_X $PRIMARY_Y
 sleep 1
 $ADB shell am force-stop "$APP_PKG"
 sleep 2
@@ -308,14 +329,25 @@ sleep 2""",
             False,
             """$ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
 sleep 2
-for i in {1..20}; do
-  $ADB shell input tap $((SCREEN_W * 20 / 100)) $Y_BOTTOM_BAR
-  sleep 0.08
-  $ADB shell input tap $((SCREEN_W * 50 / 100)) $Y_BOTTOM_BAR
-  sleep 0.08
-  $ADB shell input tap $((SCREEN_W * 80 / 100)) $Y_BOTTOM_BAR
-  sleep 0.08
-done""",
+if [ -n "$TAB_COORDS" ]; then
+  for i in {1..15}; do
+    for pt in $TAB_COORDS; do
+      tx=${pt%,*}
+      ty=${pt#*,}
+      $ADB shell input tap "$tx" "$ty"
+      sleep 0.1
+    done
+  done
+else
+  for i in {1..20}; do
+    $ADB shell input tap $((SCREEN_W * 20 / 100)) $Y_BOTTOM_BAR
+    sleep 0.08
+    $ADB shell input tap $((SCREEN_W * 50 / 100)) $Y_BOTTOM_BAR
+    sleep 0.08
+    $ADB shell input tap $((SCREEN_W * 80 / 100)) $Y_BOTTOM_BAR
+    sleep 0.08
+  done
+fi""",
         ),
         "12_long_list_fling_memory": (
             "Long List Fling & PSS Memory Stress",
@@ -323,9 +355,9 @@ done""",
             """$ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
 sleep 2
 for i in {1..30}; do
-  $ADB shell input swipe $X_CENTER $Y_BOTTOM $X_CENTER $Y_TOP 80
+  $ADB shell input swipe $SCROLL_X $SCROLL_BOTTOM $SCROLL_X $SCROLL_TOP 80
   sleep 0.1
-  $ADB shell input swipe $X_CENTER $Y_TOP $X_CENTER $Y_BOTTOM 80
+  $ADB shell input swipe $SCROLL_X $SCROLL_TOP $SCROLL_X $SCROLL_BOTTOM 80
   sleep 0.1
 done""",
         ),
@@ -390,6 +422,7 @@ def generate(
     output_dir="scripts/subagent",
     device_id=None,
     enable_perf=False,
+    auto_bootstrap=True,
 ):
     discovery = ProjectDiscovery(target_dir, device_id=device_id)
     env_info = discovery.discover_all()
@@ -403,6 +436,7 @@ def generate(
     deep_links = env_info["deep_links"]
     device_param = f"-s {active_device}" if active_device else ""
     perf_profiler_path = os.path.join(CORE_DIR, "perf_profiler.py")
+    layout_helper_path = os.path.join(CORE_DIR, "layout_helper.py")
     reporter_path = os.path.join(CORE_DIR, "reporter.py")
 
     print("[*] Đã tự động phát hiện:")
@@ -438,6 +472,8 @@ def generate(
             "__SCREEN_W__": str(screen_w),
             "__SCREEN_H__": str(screen_h),
             "__PERF_PROFILER__": perf_profiler_path,
+            "__LAYOUT_HELPER__": layout_helper_path,
+            "__AUTO_BOOTSTRAP__": "1" if auto_bootstrap else "0",
             "__ENABLE_PERF__": "1" if enable_perf else "0",
             "__MUTATES_SETTINGS__": "1" if mutates_settings else "0",
             "__LOGIC__": logic,
@@ -492,6 +528,7 @@ if __name__ == "__main__":
     parser.add_argument("--output-dir", default="scripts/subagent", help="Generated scripts dir")
     parser.add_argument("--device", default=None, help="ADB serial")
     parser.add_argument("--perf", action="store_true", help="Enable Perfetto tracing hooks")
+    parser.add_argument("--no-bootstrap", action="store_true", help="Skip android layout bootstrap")
     args = parser.parse_args()
 
     generate(
@@ -499,4 +536,5 @@ if __name__ == "__main__":
         output_dir=args.output_dir,
         device_id=args.device,
         enable_perf=args.perf,
+        auto_bootstrap=not args.no_bootstrap,
     )

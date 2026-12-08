@@ -14,6 +14,7 @@ Hệ thống kiểm thử tự động toàn diện dành cho Android, kết h�
 2. **Tích Hợp Android Studio Rabbit 3 & `android` CLI**:
    - Hỗ trợ chọn target qua `--device <serial>` / `ANDROID_SERIAL` (tương thích emulator, USB và `android device remote` / `android device hub`).
    - Tự phát hiện build type (`debuggable` vs `profileable`) và cảnh báo trong báo cáo nếu benchmark trên bản debuggable.
+   - Tích hợp `scripts/core/layout_helper.py` dùng `android layout --pretty`: tự bấm qua Permission / Consent / Onboarding trước khi đo (`bootstrap`), tự dò tọa độ thật của vùng `SCROLLABLE` / Bottom Tabs / Seekbar (`resolve`), và hỗ trợ `--draft-maestro` sinh nháp `.maestro/*.yaml` từ màn hình hiện tại.
 3. **Báo Cáo Hợp Nhất + Skill Routing (`CRASH_REPORT_FINAL.md`)**:
    - Tổng hợp bảng Crashes/ANR, RAM Delta, Perfetto/Gfx Jank, `Timber_` `(FileName.kt:LineNumber)`, chi tiết Perfetto Diagnosis và gợi ý routing sang official Google skills (`anr-audit-and-fix`, `jetpack-compose-performance`, `r8-analyzer`, `android-profiler`).
 
@@ -34,7 +35,10 @@ Hệ thống kiểm thử tự động toàn diện dành cho Android, kết h�
 # 4. Chỉ định device cụ thể (emulator / remote physical device):
 ./hunt.sh -d /path/to/your/AndroidProject --device emulator-5554 --perf
 
-# 5. Chỉ sinh script vào scripts/subagent/ (không chạy trên thiết bị):
+# 5. Tự sinh khung .maestro/*.yaml từ màn hình app hiện tại bằng android layout:
+./hunt.sh -d /path/to/your/AndroidProject --draft-maestro
+
+# 6. Chỉ sinh script vào scripts/subagent/ (không chạy trên thiết bị):
 ./hunt.sh -d /path/to/your/AndroidProject --generate-only
 ```
 
