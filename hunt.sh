@@ -2,29 +2,36 @@
 set -e
 
 # ==============================================================================
-# 🎯 Crash Hunter 2.0: One-Touch Android Stress & Diagnostic CLI
+# 🎯 Crash Hunter 3.0: Antigravity QA + Rabbit 3 Android CLI + Perfetto Engine
 # ==============================================================================
 
 BOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARGET_DIR="."
-MODE="all" # all, maestro, adb
+MODE="all"          # all, maestro, adb, perf
+ENABLE_PERF=0
+GENERATE_ONLY=0
+DEVICE_OVERRIDE="${ANDROID_SERIAL:-}"
 
 print_help() {
     echo "===================================================================="
-    echo " 🎯 Crash Hunter 2.0 CLI — Antigravity QA Engine"
+    echo " 🎯 Crash Hunter 3.0 CLI — Antigravity QA + Perfetto Engine"
     echo "===================================================================="
     echo "Usage: ./hunt.sh [options]"
     echo ""
     echo "Options:"
     echo "  -d, --dir <path>       Đường dẫn thư mục dự án Android (Mặc định: .)"
-    echo "  -m, --mode <mode>      Chế độ chạy: 'all' (Mặc định), 'maestro', hoặc 'adb'"
+    echo "  -m, --mode <mode>      Chế độ: 'all' (Mặc định), 'maestro', 'adb', 'perf'"
+    echo "      --perf             Bật Perfetto systemtrace + trace_processor + auto heapdump"
+    echo "      --device <serial>  Chỉ định serial thiết bị / emulator / remote device"
+    echo "      --generate-only    Chỉ sinh scripts/subagent/*.sh, không chạy trên máy"
     echo "  -h, --help             Hiển thị hướng dẫn sử dụng"
     echo ""
     echo "Examples:"
-    echo "  ./hunt.sh                     # Tự động quét và chạy toàn bộ trong dự án hiện tại"
-    echo "  ./hunt.sh -d ~/NoteAIDemo     # Chạy test trên dự án NoteAIDemo"
-    echo "  ./hunt.sh -m maestro          # Chỉ chạy các kịch bản Maestro Semantic UI"
-    echo "  ./hunt.sh -m adb              # Chỉ chạy bộ Fuzzing Chaos ADB Monkey"
+    echo "  ./hunt.sh                             # Quét & chạy toàn bộ trong dự án hiện tại"
+    echo "  ./hunt.sh -d ~/MyApp --perf           # Stress test kèm Perfetto + trace_processor"
+    echo "  ./hunt.sh -d ~/MyApp -m perf          # Chỉ chạy các case nặng UI/RAM kèm Perfetto"
+    echo "  ./hunt.sh -d ~/MyApp --device emulator-5554 -m adb"
+    echo "  ./hunt.sh -d ~/MyApp --generate-only  # Chỉ sinh script vào scripts/subagent/"
     echo "===================================================================="
 }
 
@@ -38,6 +45,18 @@ while [[ $# -gt 0 ]]; do
             MODE="$2"
             shift 2
             ;;
+        --perf)
+            ENABLE_PERF=1
+            shift
+            ;;
+        --device)
+            DEVICE_OVERRIDE="$2"
+            shift 2
+            ;;
+        --generate-only)
+            GENERATE_ONLY=1
+            shift
+            ;;
         -h|--help)
             print_help
             exit 0
@@ -50,12 +69,29 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+case "$MODE" in
+    all|maestro|adb|perf) ;;
+    *)
+        echo "ERROR: Mode không hợp lệ '$MODE' (chọn: all, maestro, adb, perf)"
+        exit 1
+        ;;
+esac
+
+if [ "$MODE" = "perf" ]; then
+    ENABLE_PERF=1
+fi
+
 TARGET_DIR="$(cd "$TARGET_DIR" && pwd)"
 
+# Đảm bảo ~/.local/bin nằm trong PATH (android CLI, trace_processor, 4 Perfetto scripts)
+if [ -d "$HOME/.local/bin" ] && [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
+    export PATH="$HOME/.local/bin:$PATH"
+fi
+
 echo "===================================================================="
-echo " 🚀 Khởi động Crash Hunter 2.0"
+echo " 🚀 Khởi động Crash Hunter 3.0"
 echo " 📂 Target Directory: $TARGET_DIR"
-echo " ⚙️  Execution Mode:   $MODE"
+echo " ⚙️  Execution Mode:   $MODE (Perfetto: $([ "$ENABLE_PERF" = "1" ] && echo "ON" || echo "OFF"))"
 echo "===================================================================="
 
 # 1. Kiểm tra môi trường cơ bản (Python3, ADB)
@@ -65,10 +101,9 @@ if ! command -v python3 &> /dev/null; then
 fi
 
 if ! command -v adb &> /dev/null; then
-    # Thử tìm adb trong Android SDK thông dụng
     if [ -d "$HOME/Android/Sdk/platform-tools" ]; then
         export PATH="$PATH:$HOME/Android/Sdk/platform-tools"
-    elif [ -d "$ANDROID_HOME/platform-tools" ]; then
+    elif [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/platform-tools" ]; then
         export PATH="$PATH:$ANDROID_HOME/platform-tools"
     else
         echo "ERROR: Không tìm thấy lệnh 'adb'. Vui lòng cài đặt Android Platform Tools."
@@ -77,42 +112,96 @@ if ! command -v adb &> /dev/null; then
 fi
 
 # 2. Khám phá cấu hình tự động (Discovery)
-echo "[1/4] Đang quét cấu hình dự án & thiết bị..."
-DISCOVERY_JSON=$(python3 "$BOT_DIR/scripts/core/discovery.py" "$TARGET_DIR")
+echo "[1/4] Đang quét cấu hình dự án, thiết bị & Perfetto toolchain..."
+DISC_ARGS=("$TARGET_DIR")
+if [ -n "$DEVICE_OVERRIDE" ]; then
+    DISC_ARGS+=(--device "$DEVICE_OVERRIDE")
+fi
+DISCOVERY_JSON=$(python3 "$BOT_DIR/scripts/core/discovery.py" "${DISC_ARGS[@]}")
 
-PACKAGE_ID=$(echo "$DISCOVERY_JSON" | python3 -c "import sys, json; print(json.load(sys.stdin).get('package_id') or '')")
-DEVICE_ID=$(echo "$DISCOVERY_JSON" | python3 -c "import sys, json; print(json.load(sys.stdin).get('device_id') or '')")
-SCREEN_W=$(echo "$DISCOVERY_JSON" | python3 -c "import sys, json; print(json.load(sys.stdin).get('screen_width', 1080))")
-SCREEN_H=$(echo "$DISCOVERY_JSON" | python3 -c "import sys, json; print(json.load(sys.stdin).get('screen_height', 2400))")
-HAS_MAESTRO_CLI=$(echo "$DISCOVERY_JSON" | python3 -c "import sys, json; print(json.load(sys.stdin).get('has_maestro_cli', False))")
-MAESTRO_BIN=$(echo "$DISCOVERY_JSON" | python3 -c "import sys, json; print(json.load(sys.stdin).get('maestro_bin') or '')")
-HAS_PROJECT_MAESTRO=$(echo "$DISCOVERY_JSON" | python3 -c "import sys, json; print(json.load(sys.stdin).get('has_project_maestro', False))")
+read_json_field() {
+    echo "$DISCOVERY_JSON" | python3 -c "import sys, json; d=json.load(sys.stdin); v=d.get('$1'); print('' if v is None else v)"
+}
+
+PACKAGE_ID=$(read_json_field package_id)
+LAUNCHER_ACT=$(read_json_field launcher_activity)
+DEVICE_ID=$(read_json_field device_id)
+SCREEN_W=$(read_json_field screen_width)
+SCREEN_H=$(read_json_field screen_height)
+HAS_MAESTRO_CLI=$(read_json_field has_maestro_cli)
+MAESTRO_BIN=$(read_json_field maestro_bin)
+HAS_PROJECT_MAESTRO=$(read_json_field has_project_maestro)
+HAS_ANDROID_CLI=$(read_json_field has_android_cli)
+HAS_PERF_KIT=$(read_json_field has_perf_kit)
+APP_INSTALLED=$(read_json_field app_installed)
+APP_DEBUGGABLE=$(read_json_field app_debuggable)
+APP_PROFILEABLE=$(read_json_field app_profileable)
 
 if [ -z "$PACKAGE_ID" ]; then
     echo "ERROR: Không thể tự động phát hiện Application ID. Hãy đảm bảo bạn đang trỏ vào thư mục project Android."
     exit 1
 fi
 
-if [ -z "$DEVICE_ID" ]; then
+if [ "$GENERATE_ONLY" = "0" ] && [ -z "$DEVICE_ID" ]; then
     echo "ERROR: Không tìm thấy thiết bị Android nào kết nối qua ADB."
+    echo "       Gợi ý: chạy 'android emulator start <avd>' hoặc 'android device remote create/connect'."
     exit 1
 fi
 
-echo "     ✔ Target Package: $PACKAGE_ID"
-echo "     ✔ Active Device:  $DEVICE_ID"
-echo "     ✔ Resolution:     ${SCREEN_W}x${SCREEN_H}"
-echo "     ✔ Maestro CLI:    ${MAESTRO_BIN:-Chưa cài đặt}"
-echo "     ✔ Project .maestro: $HAS_PROJECT_MAESTRO"
+if [ -n "$DEVICE_ID" ]; then
+    export ANDROID_SERIAL="$DEVICE_ID"
+fi
+
+echo "     ✔ Target Package:    $PACKAGE_ID"
+echo "     ✔ Launcher Activity: ${LAUNCHER_ACT:-.MainActivity}"
+echo "     ✔ Active Device:     ${DEVICE_ID:-None (generate-only)}"
+echo "     ✔ Resolution:        ${SCREEN_W}x${SCREEN_H}"
+echo "     ✔ Maestro CLI:       ${MAESTRO_BIN:-Chưa cài đặt} (Project flows: $HAS_PROJECT_MAESTRO)"
+echo "     ✔ Android CLI:       $HAS_ANDROID_CLI | Perfetto Kit: $HAS_PERF_KIT"
+
+if [ "$ENABLE_PERF" = "1" ] && [ "$HAS_PERF_KIT" != "True" ]; then
+    echo "WARNING: --perf được bật nhưng chưa thấy trace_processor / record_android_trace / android CLI."
+fi
+
+if [ "$ENABLE_PERF" = "1" ] && [ "$APP_DEBUGGABLE" = "True" ] && [ "$APP_PROFILEABLE" != "True" ]; then
+    echo "WARNING: Build đang ở chế độ DEBUGGABLE — số liệu FPS/startup từ Perfetto chỉ dùng để debug,"
+    echo "         không dùng làm benchmark chính thức (khuyến nghị test perf trên profileable/release build)."
+fi
+
+if [ "$GENERATE_ONLY" = "0" ] && [ "$APP_INSTALLED" = "False" ]; then
+    echo "WARNING: Package '$PACKAGE_ID' chưa thấy cài trên thiết bị '$DEVICE_ID' (có thể cài bằng 'android run' hoặc './gradlew installDebug')."
+fi
+
+# Nếu chỉ --generate-only thì sinh script rồi thoát
+if [ "$GENERATE_ONLY" = "1" ]; then
+    echo ""
+    echo "[2/4] Sinh kịch bản vào $TARGET_DIR/scripts/subagent/ (--generate-only)..."
+    cd "$TARGET_DIR"
+    GEN_ARGS=("$TARGET_DIR" --output-dir "$TARGET_DIR/scripts/subagent")
+    [ -n "$DEVICE_ID" ] && GEN_ARGS+=(--device "$DEVICE_ID")
+    [ "$ENABLE_PERF" = "1" ] && GEN_ARGS+=(--perf)
+    python3 "$BOT_DIR/scripts/generate_tests.py" "${GEN_ARGS[@]}"
+    echo "✅ Hoàn tất sinh kịch bản (chưa thực thi trên thiết bị)."
+    exit 0
+fi
+
+export ENABLE_PERF
 
 # 3. Thực thi Engine 1: Maestro Semantic UI (nếu có)
-if [ "$MODE" = "all" ] || [ "$MODE" = "maestro" ]; then
+if [ "$MODE" = "all" ] || [ "$MODE" = "maestro" ] || [ "$MODE" = "perf" ]; then
     if [ "$HAS_MAESTRO_CLI" = "True" ] && [ "$HAS_PROJECT_MAESTRO" = "True" ]; then
         echo ""
         echo "[2/4] [Engine 1] Chạy kịch bản Maestro Semantic UI Testing..."
         python3 -c "
 import sys; sys.path.insert(0, '$BOT_DIR/scripts/core')
 from maestro_runner import MaestroRunner
-runner = MaestroRunner(package_id='$PACKAGE_ID', device_id='$DEVICE_ID', maestro_bin='$MAESTRO_BIN', log_dir='$TARGET_DIR/logs/subagent')
+runner = MaestroRunner(
+    package_id='$PACKAGE_ID',
+    device_id='$DEVICE_ID' or None,
+    maestro_bin='$MAESTRO_BIN',
+    log_dir='$TARGET_DIR/logs/subagent',
+    enable_perf=($ENABLE_PERF == 1),
+)
 runner.discover_and_run_all('$TARGET_DIR/.maestro')
 "
     else
@@ -122,13 +211,32 @@ runner.discover_and_run_all('$TARGET_DIR/.maestro')
     fi
 fi
 
-# 4. Thực thi Engine 2: Dynamic ADB Chaos/Stress
-if [ "$MODE" = "all" ] || [ "$MODE" = "adb" ]; then
+# 4. Thực thi Engine 2: Dynamic ADB Chaos/Stress (+ Perfetto hooks nếu bật)
+if [ "$MODE" = "all" ] || [ "$MODE" = "adb" ] || [ "$MODE" = "perf" ]; then
     echo ""
     echo "[3/4] [Engine 2] Sinh và thực thi bộ ADB Chaos/Monkey Fuzzing..."
     cd "$TARGET_DIR"
-    python3 "$BOT_DIR/scripts/generate_tests.py"
-    if [ -f "$TARGET_DIR/scripts/subagent/run_all.sh" ]; then
+    GEN_ARGS=("$TARGET_DIR" --output-dir "$TARGET_DIR/scripts/subagent")
+    [ -n "$DEVICE_ID" ] && GEN_ARGS+=(--device "$DEVICE_ID")
+    [ "$ENABLE_PERF" = "1" ] && GEN_ARGS+=(--perf)
+    python3 "$BOT_DIR/scripts/generate_tests.py" "${GEN_ARGS[@]}"
+
+    if [ "$MODE" = "perf" ]; then
+        # Mode 'perf' tập trung chạy các kịch bản nặng UI / Render / Memory + Perfetto
+        PERF_TARGETS=(
+            03_recording_service_stress
+            08_audio_player_timeline_seek
+            11_tab_switch_fury
+            12_oom_large_note_stress
+            15_full_chaos_monkey
+        )
+        for cid in "${PERF_TARGETS[@]}"; do
+            if [ -f "$TARGET_DIR/scripts/subagent/${cid}.sh" ]; then
+                echo ">>> [Perf Mode] Running $cid..."
+                bash "$TARGET_DIR/scripts/subagent/${cid}.sh" || true
+            fi
+        done
+    elif [ -f "$TARGET_DIR/scripts/subagent/run_all.sh" ]; then
         bash "$TARGET_DIR/scripts/subagent/run_all.sh" || true
     fi
     cd "$BOT_DIR"
@@ -137,12 +245,15 @@ fi
 # 5. Phân tích kết quả và xuất Báo Cáo
 echo ""
 echo "[4/4] Đang tổng hợp báo cáo chẩn đoán..."
-python3 -c "
-import sys; sys.path.insert(0, '$BOT_DIR/scripts/core')
-from reporter import CrashReporter
-reporter = CrashReporter(log_dir='$TARGET_DIR/logs/subagent', report_file='$TARGET_DIR/CRASH_REPORT_FINAL.md', package_id='$PACKAGE_ID')
-reporter.generate_report()
-"
+REP_ARGS=(
+    --log-dir "$TARGET_DIR/logs/subagent"
+    --report "$TARGET_DIR/CRASH_REPORT_FINAL.md"
+    --package "$PACKAGE_ID"
+    --activity "${LAUNCHER_ACT:-.MainActivity}"
+    --project-dir "$TARGET_DIR"
+)
+[ "$ENABLE_PERF" = "1" ] && REP_ARGS+=(--analyze-perf)
+python3 "$BOT_DIR/scripts/core/reporter.py" "${REP_ARGS[@]}"
 
 if [ -f "$TARGET_DIR/CRASH_REPORT_FINAL.md" ]; then
     echo ""

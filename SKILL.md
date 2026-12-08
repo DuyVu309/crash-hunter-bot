@@ -1,72 +1,66 @@
 ---
 name: crash-hunter-bot
-description: Kích hoạt quy trình kiểm thử tự động Dual-Engine (Maestro Semantic UI + ADB Chaos Fuzzing) để săn lỗi Crash, RAM Leak, và Navigation Leak. Phân tích chi tiết đến từng dòng code nhờ Timber log.
+description: Kích hoạt quy trình kiểm thử tự động Crash Hunter 3.0 (Maestro Semantic UI + ADB Chaos Fuzzing + Rabbit 3 Android CLI + Perfetto Auto-Perf QA) để săn lỗi Crash, ANR, RAM Leak, UI Jank (`App Deadline Missed`), và Navigation Leak. Phân tích đến từng dòng code nhờ Timber log và Perfetto `trace_processor`.
+argument-hint: "[--perf] [--generate-only] [--device <serial>]"
 ---
 
-# Crash Hunter 2.0 (Antigravity Dual-Engine QA Skill)
+# Crash Hunter 3.0 (Antigravity QA + Rabbit 3 + Perfetto Engine)
 
-Khi User/Sếp yêu cầu chạy "Crash Hunter", "Stress Test", hoặc kiểm thử săn lỗi Crash/RAM/Nav Leak trên dự án Android:
+Khi User yêu cầu chạy "Crash Hunter", "Stress Test", hoặc kiểm thử săn lỗi Crash / ANR / RAM Leak / UI Jank / Nav Leak trên dự án Android:
 
-## 1. Khởi Động Nhanh (1-Touch CLI Runner)
+**Nguyên tắc cốt lõi:** Chỉ kết luận từ bằng chứng log / trace / heap dump thật đã thu được (`logs/subagent/`), không suy đoán.
 
-Crash Hunter 2.0 đã được trang bị script hợp nhất `hunt.sh` tự động dò tìm cấu hình (Package ID, Thiết bị ADB, Độ phân giải màn hình, DeepLink, Maestro CLI) và thực thi kiểm thử:
+---
+
+## 1. Bước 0 — Chuẩn Bị Thiết Bị & Build (`android-rabbit-dev-qa`)
+
+1. **Chọn target qua `android` CLI / `adb`**:
+   - Kiểm tra `adb devices` (hoặc khởi động emulator bằng `android emulator start <avd>` và chờ `sys.boot_completed = 1`, hoặc kết nối thiết bị thật cloud qua `android device remote` / `android device hub`).
+   - Nếu có nhiều thiết bị, luôn truyền `--device <serial>` (hoặc `export ANDROID_SERIAL=<serial>`).
+2. **Kiểm tra Build Type (Quy tắc 2-Pass)**:
+   - **Pass 1 (Crash / Timber / Logic):** Chạy trên build `debug` để giữ stacktrace + log `Timber_` `(FileName.kt:LineNumber)` rõ ràng.
+   - **Pass 2 (Perfetto Jank / Startup / Heap):** Khi đo hiệu năng bằng `--perf`, ưu tiên build `profileable` hoặc `release` (có mapping file); nếu bắt buộc chạy trên `debuggable`, phải ghi rõ caveat về ART/debugger overhead trong báo cáo.
+3. **Inspect UI chính xác khi cần viết/sửa Maestro hoặc điều khiển custom flow**:
+   - Dùng `android layout --device=<serial> --pretty` trước (nhanh, JSON có cấu trúc); chỉ dùng `android screen capture --annotate` + `android screen resolve` cho WebView/Canvas.
+
+---
+
+## 2. Khởi Động Nhanh (`hunt.sh` CLI)
 
 ```bash
-# Chạy toàn bộ (Maestro Semantic UI + ADB Chaos Monkey) cho dự án hiện tại:
-bash hunt.sh
+# Chạy toàn bộ (Maestro Semantic UI + 16 ADB Chaos Cases)
+bash hunt.sh -d /path/to/project
 
-# Hoặc chỉ định đường dẫn dự án Android và chế độ chạy:
-bash hunt.sh -d /path/to/project -m all       # Chạy cả 2 Engines
-bash hunt.sh -d /path/to/project -m maestro   # Chỉ chạy Maestro UI Flows
-bash hunt.sh -d /path/to/project -m adb       # Chỉ chạy ADB Chaos Fuzzing
+# Chạy toàn bộ KÈM Perfetto systemtrace + trace_processor + auto heapdump
+bash hunt.sh -d /path/to/project --perf
+
+# Chạy nhanh bộ Perf-critical cases (03, 08, 11, 12, 15 + Maestro) với Perfetto
+bash hunt.sh -d /path/to/project -m perf
+
+# Chỉ định thiết bị cụ thể / Chỉ sinh script không chạy
+bash hunt.sh -d /path/to/project --device emulator-5554 --perf
+bash hunt.sh -d /path/to/project --generate-only
 ```
 
 ---
 
-## 2. Các Kịch Bản Kiểm Thử Hỗ Trợ
+## 3. Cơ Chế Dual-Engine + Perfetto Auto-Perf QA
 
-### Engine 1: Maestro Semantic UI (`.maestro/*.yaml`)
-- Tự động phát hiện các luồng kiểm thử giao diện trong thư mục `.maestro/` của dự án.
-- Bắt đầu và kết thúc mỗi flow bằng chẩn đoán PSS Memory (`dumpsys meminfo`), Frame drop (`dumpsys gfxinfo`), và kiểm tra rò rỉ Activity Stack.
-
-### Engine 2: 16 Kịch Bản Dynamic ADB Chaos Fuzzing (100% Dynamic Screen Coordinates)
-- `01_lifecycle.sh`: App Lifecycle & Screen Rotation Stress
-- `02_monkey_stress.sh`: **Native ADB Monkey Crash Hunting (5000 random events, throttle 100ms)**
-- `03_recording_service_stress.sh`: Foreground Service Stress (MediaCodec, Notification)
-- `04_network_toggle_workmanager.sh`: Network Drop during Background AI Processing
-- `05_folder_db_io_stress.sh`: Room Database Rapid Mutations
-- `06_search_ime_stress.sh`: Search Input & IME Keyboard Stress (Unicode, Emoji, Backspace spam)
-- `07_navigation_backstack_spam.sh`: Compose Navigation & Fast Backstack Pop (Anti-Activity Duplication)
-- `08_audio_player_timeline_seek.sh`: Player Seekbar Dragging & High-Frequency State Isolation
-- `09_bottom_sheet_modal_spam.sh`: Compose ModalBottomSheet & Dialog Stress
-- `10_upload_worker_kill_restore.sh`: Upload Worker Kill & Data Recovery
-- `11_tab_switch_fury.sh`: Multi-Tab Fast Switching
-- `12_oom_large_note_stress.sh`: Long List Fling & PSS Memory Check (Lazy Layout stability)
-- `13_paywall_back_race.sh`: Paywall Activity Navigation Race
-- `14_locale_config_change.sh`: Theme & Font Scale Configuration Stress
-- `15_full_chaos_monkey.sh`: Low Memory Killer (`am send-trim-memory RUNNING_CRITICAL`) + Chaos Monkey
-- *(Tùy chọn)* `16_auto_deeplink_bom.sh`: Tự động kích hoạt nếu phát hiện intent-filter DeepLink.
+- **Engine 1 — Maestro Semantic UI (`.maestro/*.yaml`)**: Đo `dumpsys meminfo`, `dumpsys gfxinfo`, `android layout`, backstack, và tùy chọn ghi `.perfetto-trace`.
+- **Engine 2 — 16 Kịch Bản Dynamic ADB Chaos (`scripts/subagent/*.sh`)**:
+  - Tự động resolve `LAUNCHER_ACTIVITY` (không hardcode `.MainActivity`) và có `trap cleanup EXIT` để khôi phục `user_rotation` / `font_scale` và dừng Perfetto session an toàn (quan trọng với remote physical device).
+  - Khi bật `--perf`: tự động ghi `.perfetto-trace` cho các case nặng UI/render/memory (`03_recording_service_stress`, `08_audio_player_timeline_seek`, `11_tab_switch_fury`, `12_oom_large_note_stress`, `15_full_chaos_monkey`), và tự động chụp `*_heap.perfetto-trace` (`android profiler heapdump` / `java_heap_dump`) nếu `RAM Delta > 100 MB`.
+- **Phân tích bằng `trace_processor` daemon (`scripts/core/perf_profiler.py`)**:
+  - Load 1 lần qua `trace_processor server unix --name <id> --daemonize`, chạy 6 kiểm tra chuẩn Google (Trace health & LMK, Startup, `App Deadline Missed` frames, Binder/Monitor contention, `D`/`S` blocked functions, Compose phase breakdown), rồi kill daemon. Tuyệt đối không export sang SQLite.
 
 ---
 
-## 3. Triệu Hồi Subagent (`CrashHunterBot`) Khi Cần Chạy Ngầm
+## 4. Triage & Routing Sang Official Skills Sau Khi Có `CRASH_REPORT_FINAL.md`
 
-Để không làm gián đoạn luồng làm việc chính của Sếp, triệu hồi Subagent:
-Dùng tool `define_subagent` với cấu hình sau:
-- **Name:** `CrashHunterBot`
-- **Description:** QA Automation Engineer.
-- **System Prompt:**
-  You are CrashHunterBot, a QA Automation Engineer. Run `./hunt.sh -d <target_project_dir>` (ensure `adb` is in PATH). Wait for it to finish.
-  Then, analyze the logs in `logs/subagent/` and read `CRASH_REPORT_FINAL.md`. Apply these criteria:
-  - **CRASH**: `FATAL EXCEPTION`, `OutOfMemoryError`, or `MediaCodec.*IllegalStateException` in `_filtered.txt`.
-  - **NAV LEAK**: More than 2 identical Activities in `_backstack.txt`.
-  - **RAM LEAK**: TOTAL PSS in `_mem_after.txt` is > 100MB higher than `_mem_before.txt`.
-  - **DDOS / SPAM**: Many identical network requests in `_filtered.txt`.
-
-  **IMPORTANT**: The app uses Timber, so logs often contain the exact file and line number (e.g., `(ViewModel.kt:150)`). You MUST extract this `(File:Line)` information and include it in your report! For example: `FAIL | Crash tại (SearchViewModel.kt:157)`.
-
-  Read `CRASH_REPORT_FINAL.md` generated by the runner, verify findings, and report to parent agent.
-
-## 4. Nghiệm Thu Kết Quả
-Dùng `invoke_subagent` phái nó đi làm việc ở chế độ ngầm (`BypassSandbox=true`).
-Khi Subagent báo cáo xong, tóm tắt các lỗi nghiêm trọng nhất cho Sếp kèm SỐ DÒNG CODE CHI TIẾT `(FileName.kt:LineNumber)`. Cảnh báo rủi ro về Coroutines/MVI State nếu có.
+Đọc `CRASH_REPORT_FINAL.md` và `logs/subagent/*_filtered.txt`:
+- **CRASH (`FATAL EXCEPTION` / `OutOfMemoryError`)**: Trích dẫn dòng log thật + `(FileName.kt:LineNumber)` từ Timber và sửa trực tiếp.
+- **ANR / Main-thread Binder hoặc Lock Contention**: Chuyển sang skill `anr-audit-and-fix` để rà blocking I/O / lock trên main thread.
+- **UI Jank (`App Deadline Missed`) / Compose Recomposition cao (`08`, `11`, `12`)**: Chuyển sang skill `jetpack-compose-performance` (và `android-profiler` nếu cần query `slices.self_dur`).
+- **RAM Leak (`> 100 MB` PSS) / Native Leak**: Phân tích `*_heap.perfetto-trace` hoặc chạy bổ sung `cpu_profile` / `heap_profile` theo `android-auto-perf-qa`.
+- **Release / R8 Verification**: Dùng `r8-analyzer` kiểm tra keep rules trước khi phát hành.
+- **Dọn phiên Remote Device (nếu dùng cloud)**: Nhớ `android device remote disconnect` và `remove` sau khi hoàn tất QA.

@@ -1,79 +1,69 @@
-# 🎯 Crash Hunter 2.0 — Antigravity QA & Stress Engine
+# 🎯 Crash Hunter 3.0 — Antigravity QA + Rabbit 3 + Perfetto Engine
 
-Hệ thống kiểm thử tự động toàn diện dành cho Android (Dual-Engine QA Automation): Kết hợp **Maestro Semantic UI Testing** và **Dynamic ADB Chaos/Monkey Fuzzing** nhằm săn lùng và triệt tiêu các lỗi tử huyệt: **Crash (FATAL/ANR)**, **RAM Leak (PSS Delta)**, **Navigation Backstack Leak**, và **State/Coroutine Race Conditions**.
-
----
-
-## ⚡ Tính Năng Đột Phá Trên Crash Hunter 2.0
-
-1. **Kiến Trúc Dual-Engine Mạnh Mẽ**:
-   - **Engine 1 (Maestro Semantic UI)**: Tự động phát hiện các luồng `.maestro/*.yaml` trong dự án và thực thi kịch bản UI ngữ nghĩa mượt mà, đo lường RAM PSS và rò rỉ Backstack trước/sau mỗi flow.
-   - **Engine 2 (Dynamic ADB Chaos Fuzzing)**: 16 kịch bản dội bom phần cứng, giật xoay màn hình, ngắt mạng, kill process, và 5000 sự kiện Monkey ngẫu nhiên.
-2. **100% Dynamic Coordinates (Nội Suy Tọa Độ Tỷ Lệ)**:
-   - Tự động lấy độ phân giải thực tế của thiết bị qua `adb shell wm size`.
-   - Tính toán tọa độ tương đối (`$X_CENTER`, `$X_LEFT`, `$X_RIGHT`, `$Y_TOP`, `$Y_CENTER`, `$Y_BOTTOM_BAR`), loại bỏ hoàn toàn tình trạng toạ độ mù/lệch màn hình trên các thiết bị gập, máy tính bảng hoặc flagship độ phân giải cao.
-3. **Auto-Discovery Thông Minh (Zero-Config)**:
-   - Tự động quét và nhận diện **Application ID** từ `build.gradle.kts`, `build.gradle`, hoặc `AndroidManifest.xml`.
-   - Tự động phát hiện **Thiết bị ADB** đang kết nối.
-   - Tự động phát hiện **DeepLink schemes** từ `AndroidManifest.xml` để tự động sinh test case DeepLink Fuzzing.
-   - Tự động định vị binary **Maestro CLI**.
-4. **Chỉ Điểm Tận Gốc (Line-Level Traceability)**:
-   - Tự động bóc tách log Timber dạng `(FileName.kt:LineNumber)` để dev click thẳng vào dòng code gây lỗi trên Android Studio.
-5. **Báo Cáo Nghiệm Thu Hợp Nhất (`CRASH_REPORT_FINAL.md`)**:
-   - Tự động đo lường độ chênh lệch RAM PSS (Delta MB), cảnh báo rò rỉ RAM khi vượt ngưỡng 100MB.
-   - Đếm số lượng Activity trong Backstack để phát hiện trùng lặp Activity khi điều hướng (Navigation Leak).
+Hệ thống kiểm thử tự động toàn diện dành cho Android, kết hợp **Maestro Semantic UI Testing**, **Dynamic ADB Chaos/Monkey Fuzzing**, **Google `android` CLI (Rabbit 2/3)** và **Perfetto `trace_processor` Auto-Perf QA** để săn và chẩn đoán tận gốc: **Crash (FATAL/ANR)**, **RAM/Native Leak**, **UI Jank (`App Deadline Missed`)**, **Navigation Backstack Leak**, và **Binder/Compose Bottlenecks**.
 
 ---
 
-## 🚀 Cách Dùng Nhanh (1-Touch CLI Runner)
+## ⚡ Tính Năng Mới Trên Crash Hunter 3.0
 
-### Cách 1: Chạy Độc Lập Từ Repo Này (Khuyến nghị cho Dev)
+1. **Dual-Engine + Perfetto Auto-Perf QA (`--perf` / `-m perf`)**:
+   - **Engine 1 (Maestro Semantic UI)**: Thực thi `.maestro/*.yaml`, chụp `dumpsys meminfo`, `dumpsys gfxinfo`, `android layout --pretty`, backstack và Perfetto system trace.
+   - **Engine 2 (16 Kịch Bản Dynamic ADB Chaos)**: Tự động resolve **Launcher Activity** (không hardcode `.MainActivity`), nội suy tọa độ theo `wm size`, và gắn `trap cleanup` tự khôi phục rotation/font scale nếu bị ngắt giữa chừng.
+   - **Perfetto Tracing & `trace_processor` Daemon (`scripts/core/perf_profiler.py`)**: Ghi `.perfetto-trace` cho các kịch bản nặng UI/render/memory (`03`, `08`, `11`, `12`, `15`), load một lần vào `trace_processor server unix --daemonize` để chạy 6 kiểm tra chuẩn Google (Data Loss & LMK, Startup, `App Deadline Missed`, Binder/Monitor Contention, Blocked `D`/`S` thread state, Compose phases).
+   - **Auto JVM Heap Dump**: Tự động chụp `*_heap.perfetto-trace` qua `android profiler heapdump capture` hoặc `java_heap_dump` ngay khi phát hiện `RAM Delta > 100 MB` trước khi `force-stop` app.
+2. **Tích Hợp Android Studio Rabbit 3 & `android` CLI**:
+   - Hỗ trợ chọn target qua `--device <serial>` / `ANDROID_SERIAL` (tương thích emulator, USB và `android device remote` / `android device hub`).
+   - Tự phát hiện build type (`debuggable` vs `profileable`) và cảnh báo trong báo cáo nếu benchmark trên bản debuggable.
+3. **Báo Cáo Hợp Nhất + Skill Routing (`CRASH_REPORT_FINAL.md`)**:
+   - Tổng hợp bảng Crashes/ANR, RAM Delta, Perfetto/Gfx Jank, `Timber_` `(FileName.kt:LineNumber)`, chi tiết Perfetto Diagnosis và gợi ý routing sang official Google skills (`anr-audit-and-fix`, `jetpack-compose-performance`, `r8-analyzer`, `android-profiler`).
 
-Clone repo này về máy, cắm máy ảo/máy thật qua ADB và chạy:
+---
+
+## 🚀 Cách Dùng Nhanh (CLI Runner)
 
 ```bash
-# 1. Chạy quét và test toàn bộ trên dự án Android chỉ định:
+# 1. Chạy toàn bộ (Maestro + 16 ADB Chaos Cases):
 ./hunt.sh -d /path/to/your/AndroidProject
 
-# 2. Hoặc cd vào dự án Android và chạy:
-/path/to/crash-hunter-bot/hunt.sh
+# 2. Chạy toàn bộ KÈM Perfetto systemtrace + trace_processor + auto heapdump:
+./hunt.sh -d /path/to/your/AndroidProject --perf
 
-# 3. Chỉ chạy kịch bản Maestro Semantic UI:
-./hunt.sh -d /path/to/your/AndroidProject -m maestro
+# 3. Chạy nhanh mode Perf (chỉ các case nặng UI/RAM 03, 08, 11, 12, 15 + Maestro):
+./hunt.sh -d /path/to/your/AndroidProject -m perf
 
-# 4. Chỉ chạy bộ ADB Chaos/Monkey Fuzzing:
-./hunt.sh -d /path/to/your/AndroidProject -m adb
+# 4. Chỉ định device cụ thể (emulator / remote physical device):
+./hunt.sh -d /path/to/your/AndroidProject --device emulator-5554 --perf
+
+# 5. Chỉ sinh script vào scripts/subagent/ (không chạy trên thiết bị):
+./hunt.sh -d /path/to/your/AndroidProject --generate-only
 ```
 
-### Cách 2: Tích Hợp Làm Skill Cho Antigravity AI / Subagent
-
-1. Copy toàn bộ thư mục này vào `.agents/skills/crash-hunter-bot/` trong repo dự án của bạn.
-2. Mở Antigravity IDE, chat:
-   > *"Chạy skill crash-hunter-bot để kiểm tra độ ổn định của app"*
-3. AI sẽ tự động kích hoạt subagent, chạy kiểm thử ngầm và phân tích báo cáo `CRASH_REPORT_FINAL.md` gửi lại cho bạn.
+### Quy Trình 2-Pass Khuyến Nghị
+- **Pass 1 (Tìm Crash & Logic Bug):** Build `debug` + chạy `./hunt.sh -d <project>` để bắt `FATAL EXCEPTION` và dòng code `Timber_` `(FileName.kt:LineNumber)`.
+- **Pass 2 (Đo Jank, Startup & Memory thật):** Build `profileable` hoặc `release` + chạy `./hunt.sh -d <project> -m perf` để phân tích chính xác qua Perfetto `trace_processor`.
 
 ---
 
 ## 📋 Danh Mục 16 Kịch Bản ADB Chaos Fuzzing
 
-| Mã Case | Tên Kịch Bản | Mục Tiêu & Cơ Chế Kiểm Thử |
-|---|---|---|
-| `01_lifecycle` | App Lifecycle & Rotation | Xoay màn hình 0°/90° liên tục, giật Home/App Switch kiểm tra rò rỉ Activity |
-| `02_monkey_stress` | Native ADB Monkey | 5000 random touch/gesture events (throttle 100ms) |
-| `03_recording_service` | Foreground Service Stress | Kích hoạt và kiểm tra Service chạy nền, tương tác MediaCodec & Notification |
-| `04_network_toggle` | Network Drop & WorkManager | Bật/tắt WiFi và Data khi Worker nền đang đồng bộ hoặc xử lý AI |
-| `05_folder_db_io` | Room Database Rapid Mutations | Thao tác ghi/sửa/xoá nhanh để phát hiện khóa DB hoặc SQLiteBusyException |
-| `06_search_ime` | Search IME & Keyboard Stress | Gõ spam Unicode, Emoji, ký tự lạ và Backspace liên tục |
-| `07_nav_backstack` | Navigation Backstack Spam | Nhấn Back cực nhanh kiểm tra Duplicate Activity / ViewModel leak |
-| `08_audio_player` | Player Timeline Seekbar | Kéo thanh Seekbar liên tục để kiểm tra High-Frequency State Recomposition |
-| `09_bottom_sheet` | BottomSheet & Dialog Spam | Đóng mở liên tục BottomSheet/Dialog để bắt lỗi WindowManager leak |
-| `10_upload_worker` | Upload Worker Kill & Restore | Ép dừng tiến trình khi đang upload, kiểm tra khôi phục trạng thái |
-| `11_tab_switch_fury` | Multi-Tab Fast Switching | Chuyển tab liên tục ở Bottom Navigation |
-| `12_oom_large_note` | Long List Fling & PSS Memory | Cuộn danh sách cực nhanh với quán tính lớn, đo lường RAM PSS |
-| `13_paywall_back` | Paywall Navigation Race | Mở Paywall rồi bấm Back tức thì để bắt lỗi Race Condition |
-| `14_locale_config` | Theme & Font Scale Stress | Đổi Dark Mode, thay đổi tỷ lệ chữ hệ thống khi UI đang mở |
-| `15_full_chaos` | Memory Trimming & Monkey | Kích hoạt `am send-trim-memory RUNNING_CRITICAL` kết hợp Monkey |
-| `16_auto_deeplink` | DeepLink Bomb | Tự động sinh nếu phát hiện DeepLink scheme trong AndroidManifest |
+| Mã Case | Tên Kịch Bản | Perfetto Hook (`--perf`) | Mục Tiêu & Cơ Chế Kiểm Thử |
+|---|---|---|---|
+| `01_lifecycle` | App Lifecycle & Rotation | - | Xoay màn hình 0°/90°, Home/App Switch, tự khôi phục rotation khi thoát |
+| `02_monkey_stress` | Native ADB Monkey | - | 5000 random touch/gesture events (throttle 100ms) |
+| `03_recording_service_stress` | Foreground Service Stress | Auto Trace | Service chạy nền, Pause/Resume/Stop, MediaCodec & Notification |
+| `04_network_toggle_workmanager` | Network Drop & WorkManager | - | Bật/tắt WiFi/Airplane khi Worker nền đang chạy |
+| `05_folder_db_io_stress` | Room Database Rapid Mutations | - | Thao tác ghi/tạo nhanh để phát hiện khóa DB / SQLiteBusyException |
+| `06_search_ime_stress` | Search IME & Keyboard Stress | - | Gõ query & Backspace spam liên tục |
+| `07_navigation_backstack_spam` | Navigation Backstack Spam | - | Nhấn Back cực nhanh kiểm tra Duplicate Activity / ViewModel leak |
+| `08_audio_player_timeline_seek` | Player Timeline Seekbar | Auto Trace | Kéo thanh Seekbar liên tục để đo Compose Recomposition & Jank |
+| `09_bottom_sheet_modal_spam` | BottomSheet & Dialog Spam | - | Đóng mở liên tục BottomSheet/Dialog để bắt lỗi WindowManager leak |
+| `10_upload_worker_kill_restore` | Upload Worker Kill & Restore | - | Ép dừng tiến trình khi đang chạy, kiểm tra khôi phục trạng thái |
+| `11_tab_switch_fury` | Multi-Tab Fast Switching | Auto Trace | Chuyển tab liên tục để kiểm tra frame drop & binder contention |
+| `12_oom_large_note_stress` | Long List Fling & PSS Memory | Auto Trace | Cuộn danh sách quán tính lớn, đo LazyLayout jank & RAM PSS |
+| `13_paywall_back_race` | Paywall Navigation Race | - | Mở Paywall rồi bấm Back tức thì để bắt lỗi Race Condition |
+| `14_locale_config_change` | Theme & Font Scale Stress | - | Đổi `font_scale`, tự khôi phục về `1.0` khi kết thúc |
+| `15_full_chaos_monkey` | Memory Trimming & Monkey | Auto Trace | `am send-trim-memory RUNNING_CRITICAL` + Monkey, kiểm tra LMK |
+| `16_auto_deeplink_bom` | DeepLink Bomb | - | Tự động sinh nếu phát hiện DeepLink scheme trong AndroidManifest |
 
 ---
 
@@ -81,12 +71,10 @@ Clone repo này về máy, cắm máy ảo/máy thật qua ADB và chạy:
 
 Để Crash Hunter nhặt ra **CHÍNH XÁC dòng code gây lỗi** `(FileName.kt:LineNumber)` trên báo cáo Markdown:
 
-### Bước 1: Cấu hình Timber trong `Application.kt`
 ```kotlin
 if (BuildConfig.DEBUG) {
     Timber.plant(object : Timber.DebugTree() {
         override fun log(priority: Int, tag: String?, message: String, t: Throwable?) {
-            // Lấy stackTrace ở index = 5 (nếu gọi qua Extension)
             val element = Throwable().stackTrace.getOrNull(5)
             val customMessage = if (element != null) {
                 "(${element.fileName}:${element.lineNumber}) $message"
@@ -96,24 +84,3 @@ if (BuildConfig.DEBUG) {
     })
 }
 ```
-
-### Bước 2: Tạo Extension `LogExt.kt`
-```kotlin
-import timber.log.Timber
-
-fun Any.logd(tag: String, message: Any?) {
-    Timber.tag(this::class.java.simpleName).d("$tag ---- ${message ?: "null"}")
-}
-
-fun Any.logw(tag: String, message: Any?) {
-    Timber.tag(this::class.java.simpleName).w("$tag ---- ${message ?: "null"}")
-}
-
-fun Any.loge(tag: String, message: Any?, throwable: Throwable? = null) {
-    Timber.tag(this::class.java.simpleName).e(throwable, "$tag ---- ${message ?: "null"}")
-}
-```
-
-Bất cứ khi nào app xảy ra crash hoặc warning, bot sẽ tự động bắt định dạng:
-`D/Timber_SearchViewModel: (SearchViewModel.kt:157) CrashHunter ---- INTENT_TRAP: OnQueryChange`
-và xuất thẳng link `(SearchViewModel.kt:157)` lên báo cáo nghiệm thu!
