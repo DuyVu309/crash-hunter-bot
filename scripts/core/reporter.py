@@ -8,15 +8,22 @@ from discovery import ProjectDiscovery
 from perf_profiler import PerfettoProfiler
 
 
+def _fmt_ms(val):
+    try:
+        return f"{float(val):.2f}"
+    except (TypeError, ValueError):
+        return str(val)
+
+
 class CrashReporter:
     """
     Phân tích toàn bộ log trong logs/subagent/ và tổng hợp báo cáo Crash Hunter 3.0 Markdown:
     - Tính Delta RAM PSS (+ kiểm tra JVM heap dump nếu có)
     - Bắt ngoại lệ FATAL EXCEPTION, OOM, ANR
     - Bóc tách Timber (FileName.kt:LineNumber)
-    - Đếm instance Launcher Activity trong Backstack (động theo package/activity)
+    - Đếm instance Launcher Activity trong Backstack (deduplicate theo ActivityRecord ID / Hist #)
     - Phân tích `*_gfx.txt` & Perfetto `.perfetto-trace` qua `trace_processor` daemon
-    - Đề xuất routing sang official Google skills (`anr-audit-and-fix`, `jetpack-compose-performance`, `r8-analyzer`, `android-profiler`)
+    - Đề xuất routing động sang official Google skills
     """
 
     def __init__(
@@ -73,19 +80,39 @@ class CrashReporter:
         }
 
     def count_backstack_instances(self, backstack_file):
-        """Đếm số instance Activity chính trong backstack một cách linh hoạt."""
+        """
+        Đếm số instance Activity chính thực sự trong backstack.
+        Deduplicate theo ActivityRecord{<hex_id>} hoặc chỉ xét dòng `Hist #N:` để tránh
+        1 Activity xuất hiện trên nhiều dòng (`Hist`, `TaskRecord`, `topResumedActivity`) bị đếm trùng.
+        """
         if not os.path.exists(backstack_file):
             return 0
         activity_short = self.launcher_activity.split(".")[-1]
         tokens = [t for t in {activity_short, self.launcher_activity} if t]
         if self.package_id:
             tokens.append(f"{self.package_id}/{self.launcher_activity}")
-        count = 0
+
+        seen_record_ids = set()
+        hist_lines = 0
+        fallback_lines = 0
+
         with open(backstack_file, "r", errors="ignore") as f:
             for line in f:
-                if any(tok in line for tok in tokens):
-                    count += 1
-        return count
+                if not any(tok in line for tok in tokens):
+                    continue
+                rec_match = re.search(r"ActivityRecord\{([0-9a-fA-F]+)", line)
+                if rec_match:
+                    seen_record_ids.add(rec_match.group(1))
+                elif re.search(r"Hist\s+#\d+:", line):
+                    hist_lines += 1
+                else:
+                    fallback_lines += 1
+
+        if seen_record_ids:
+            return len(seen_record_ids)
+        if hist_lines:
+            return hist_lines
+        return fallback_lines
 
     def _collect_cases(self):
         case_ids = set()
@@ -145,7 +172,8 @@ class CrashReporter:
         total_crashes = 0
         total_anrs = 0
         total_leaks = 0
-        total_jank_cases = 0
+        jank_case_ids = []
+        compose_jank_case_ids = []
         total_lmk_kills = 0
         failures = 0
         detailed_errors = []
@@ -187,18 +215,26 @@ class CrashReporter:
 
             perf_result = None
             jank_cell = "-"
+            is_high_jank = False
             if (self.analyze_perf or os.path.exists(trace_file)) and os.path.exists(trace_file):
                 perf_result = profiler.analyze_trace(trace_file)
                 if perf_result.get("analyzed"):
                     app_jank = perf_result.get("app_jank_frames", 0)
                     tot_frames = perf_result.get("total_frames", 0)
-                    max_ms = perf_result.get("max_frame_ms", 0.0)
+                    max_ms = _fmt_ms(perf_result.get("max_frame_ms", 0.0))
                     total_lmk_kills += perf_result.get("lmk_kills", 0)
                     if tot_frames > 0:
                         jank_cell = f"{app_jank}/{tot_frames} missed (max {max_ms}ms)"
                     elif gfx_info:
                         jank_cell = f"gfx {gfx_info['janky_frames']}/{gfx_info['total_frames']} ({gfx_info['janky_pct']}%)"
-                    perf_findings.append((case, perf_result, heap_file if os.path.exists(heap_file) else None))
+                    if app_jank > 10:
+                        is_high_jank = True
+                        jank_case_ids.append(case)
+                    if perf_result.get("compose_phases"):
+                        compose_jank_case_ids.append(case)
+                    perf_findings.append(
+                        (case, perf_result, heap_file if os.path.exists(heap_file) else None)
+                    )
             elif gfx_info:
                 jank_cell = f"gfx {gfx_info['janky_frames']}/{gfx_info['total_frames']} ({gfx_info['janky_pct']}%)"
 
@@ -220,9 +256,9 @@ class CrashReporter:
             elif backstack_count > 2:
                 status = "🟡 NAV LEAK"
                 failures += 1
-            elif perf_result and perf_result.get("app_jank_frames", 0) > 10:
+            elif is_high_jank:
                 status = "🟡 JANK"
-                total_jank_cases += 1
+                failures += 1
 
             crash_anr_cell = f"{fatal_crashes} / {anr_hits}"
             report_lines.append(
@@ -236,7 +272,10 @@ class CrashReporter:
                         snippets = [
                             line
                             for line in f
-                            if any(k in line for k in ("FATAL", "ANR", "Exception", "Error", "Caused by"))
+                            if any(
+                                k in line
+                                for k in ("FATAL", "ANR", "Exception", "Error", "Caused by")
+                            )
                         ][:25]
                     if snippets:
                         detailed_errors.append("```text\n" + "".join(snippets) + "\n```\n")
@@ -249,14 +288,13 @@ class CrashReporter:
                 f"- **Total ANRs:** {total_anrs}",
                 f"- **Memory Leaks (>100MB PSS):** {total_leaks}",
                 f"- **Perfetto Traces Analyzed:** {len(perf_findings)}",
-                f"- **High-Jank Cases (>10 App Deadline Missed):** {total_jank_cases}",
+                f"- **High-Jank Cases (>10 App Deadline Missed):** {len(jank_case_ids)}",
                 f"- **LMK Events Observed:** {total_lmk_kills}",
                 f"- **Overall Health:** {'✅ ZERO DEFECTS / PASS' if failures == 0 else f'⚠️ ISSUES DETECTED ({failures} cases flagged)'}",
                 "",
             ]
         )
 
-        has_compose_jank = total_jank_cases > 0
         has_binder_stall = False
 
         if perf_findings:
@@ -272,17 +310,16 @@ class CrashReporter:
                 if res.get("startups"):
                     s0 = res["startups"][0]
                     report_lines.append(
-                        f"- **Startup:** `{s0.get('startup_type')}` = {s0.get('startup_ms')} ms"
+                        f"- **Startup:** `{s0.get('startup_type')}` = {_fmt_ms(s0.get('startup_ms'))} ms"
                     )
                 if res.get("frames"):
                     f0 = res["frames"][0]
                     report_lines.append(
-                        f"- **Frame Timeline (`App Deadline Missed`):** {f0.get('app_jank_frames')} / {f0.get('total_frames')} frames (max {f0.get('max_frame_ms')} ms)"
+                        f"- **Frame Timeline (`App Deadline Missed`):** {f0.get('app_jank_frames')} / {f0.get('total_frames')} frames (max {_fmt_ms(f0.get('max_frame_ms'))} ms)"
                     )
                 if res.get("compose_phases"):
-                    has_compose_jank = True
                     top_c = ", ".join(
-                        f"`{c['name']}` ({c['total_ms']}ms / {c['count']}x)"
+                        f"`{c['name']}` ({_fmt_ms(c['total_ms'])}ms / {c['count']}x)"
                         for c in res["compose_phases"][:5]
                     )
                     report_lines.append(f"- **Compose / UI Draw Phases:** {top_c}")
@@ -291,7 +328,7 @@ class CrashReporter:
                     if float(top_b.get("client_ms") or 0) >= 16.0:
                         has_binder_stall = True
                     report_lines.append(
-                        f"- **Top Main-Thread Binder Txn:** `{top_b.get('aidl_name') or top_b.get('server_process')}` ({top_b.get('client_ms')} ms)"
+                        f"- **Top Main-Thread Binder Txn:** `{top_b.get('aidl_name') or top_b.get('server_process')}` ({_fmt_ms(top_b.get('client_ms'))} ms)"
                         + (
                             f" — contention: `{top_b.get('short_blocked_method')}`"
                             if top_b.get("short_blocked_method")
@@ -301,7 +338,7 @@ class CrashReporter:
                 if res.get("blocked_main_states"):
                     top_s = res["blocked_main_states"][0]
                     report_lines.append(
-                        f"- **Main-Thread Blocked State (`{top_s.get('state')}`):** `{top_s.get('blocked_function')}` total {top_s.get('total_ms')} ms ({top_s.get('occurrences')}x)"
+                        f"- **Main-Thread Blocked State (`{top_s.get('state')}`):** `{top_s.get('blocked_function')}` total {_fmt_ms(top_s.get('total_ms'))} ms ({top_s.get('occurrences')}x)"
                     )
                 if res.get("warnings"):
                     report_lines.append(f"- **Data Gaps / Caveats:** {'; '.join(res['warnings'])}")
@@ -311,7 +348,7 @@ class CrashReporter:
             report_lines.append("## 4. Crash & ANR Stacktraces")
             report_lines.extend(detailed_errors)
 
-        # Skill triage routing
+        # Dynamic Skill triage routing
         report_lines.extend(["## 5. Recommended Next-Step Skill Routing", ""])
         routed = False
         if total_anrs > 0 or has_binder_stall:
@@ -319,9 +356,16 @@ class CrashReporter:
                 "- **ANR / Main-Thread Contention:** Invoke `anr-audit-and-fix` to audit blocking I/O, locks, and binder calls on the main thread."
             )
             routed = True
-        if has_compose_jank:
+        if jank_case_ids:
+            affected = ", ".join(f"`{c}`" for c in jank_case_ids)
             report_lines.append(
-                "- **UI Jank / Compose Recomposition:** Invoke `jetpack-compose-performance` against the affected screens (`08`, `11`, `12`) to inspect stability, state reads, and Lazy layout prefetch."
+                f"- **UI Jank (`App Deadline Missed`):** Invoke `jetpack-compose-performance` and `android-auto-perf-qa` for high-jank cases ({affected})."
+            )
+            routed = True
+        elif compose_jank_case_ids:
+            affected = ", ".join(f"`{c}`" for c in compose_jank_case_ids)
+            report_lines.append(
+                f"- **Compose Work Observed:** If UI lag is noticed, inspect Compose recomposition & stability on {affected} with `jetpack-compose-performance`."
             )
             routed = True
         if total_leaks > 0:

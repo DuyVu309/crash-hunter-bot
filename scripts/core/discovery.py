@@ -135,6 +135,25 @@ class ProjectDiscovery:
 
         return ".MainActivity"
 
+    def get_secondary_activities(self, launcher_activity=None):
+        """Tìm các Activity phụ trong AndroidManifest.xml (khác launcher) để test back/launch race."""
+        activities = []
+        manifest_path = os.path.join(self.project_dir, "app/src/main/AndroidManifest.xml")
+        if os.path.exists(manifest_path):
+            try:
+                tree = ET.parse(manifest_path)
+                root = tree.getroot()
+                for activity in root.findall(".//activity"):
+                    name = activity.attrib.get(f"{self.ANDROID_NS}name", "")
+                    if not name or name == launcher_activity:
+                        continue
+                    # Chỉ lấy activity exported=true (có thể start qua am start mà không cần root)
+                    if activity.attrib.get(f"{self.ANDROID_NS}exported", "").lower() == "true":
+                        activities.append(name)
+            except Exception:
+                pass
+        return activities
+
     def get_deep_links(self):
         """Quét toàn bộ schemes/hosts định nghĩa trong AndroidManifest.xml"""
         links = []
@@ -273,6 +292,7 @@ class ProjectDiscovery:
             "project_dir": self.project_dir,
             "package_id": app_id,
             "launcher_activity": launcher_activity,
+            "secondary_activities": self.get_secondary_activities(launcher_activity),
             "device_id": device,
             "connected_devices": self.get_connected_devices(),
             "screen_width": width,

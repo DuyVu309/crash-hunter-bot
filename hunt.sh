@@ -10,6 +10,7 @@ TARGET_DIR="."
 MODE="all"          # all, maestro, adb, perf
 ENABLE_PERF=0
 GENERATE_ONLY=0
+KEEP_LOGS=0
 DEVICE_OVERRIDE="${ANDROID_SERIAL:-}"
 
 print_help() {
@@ -23,6 +24,7 @@ print_help() {
     echo "  -m, --mode <mode>      Chế độ: 'all' (Mặc định), 'maestro', 'adb', 'perf'"
     echo "      --perf             Bật Perfetto systemtrace + trace_processor + auto heapdump"
     echo "      --device <serial>  Chỉ định serial thiết bị / emulator / remote device"
+    echo "      --keep-logs        Giữ lại logs/subagent cũ (mặc định sẽ dọn sạch trước khi chạy)"
     echo "      --generate-only    Chỉ sinh scripts/subagent/*.sh, không chạy trên máy"
     echo "  -h, --help             Hiển thị hướng dẫn sử dụng"
     echo ""
@@ -52,6 +54,10 @@ while [[ $# -gt 0 ]]; do
         --device)
             DEVICE_OVERRIDE="$2"
             shift 2
+            ;;
+        --keep-logs)
+            KEEP_LOGS=1
+            shift
             ;;
         --generate-only)
             GENERATE_ONLY=1
@@ -187,6 +193,12 @@ fi
 
 export ENABLE_PERF
 
+# Dọn logs/subagent cũ trước khi chạy mới để tránh trộn báo cáo từ lần test hoặc dự án trước
+if [ "$KEEP_LOGS" = "0" ] && [ -d "$TARGET_DIR/logs/subagent" ]; then
+    rm -rf "$TARGET_DIR/logs/subagent/"*
+fi
+mkdir -p "$TARGET_DIR/logs/subagent"
+
 # 3. Thực thi Engine 1: Maestro Semantic UI (nếu có)
 if [ "$MODE" = "all" ] || [ "$MODE" = "maestro" ] || [ "$MODE" = "perf" ]; then
     if [ "$HAS_MAESTRO_CLI" = "True" ] && [ "$HAS_PROJECT_MAESTRO" = "True" ]; then
@@ -224,11 +236,11 @@ if [ "$MODE" = "all" ] || [ "$MODE" = "adb" ] || [ "$MODE" = "perf" ]; then
     if [ "$MODE" = "perf" ]; then
         # Mode 'perf' tập trung chạy các kịch bản nặng UI / Render / Memory + Perfetto
         PERF_TARGETS=(
-            03_recording_service_stress
-            08_audio_player_timeline_seek
+            03_background_resume_stress
+            08_gesture_seek_swipe
             11_tab_switch_fury
-            12_oom_large_note_stress
-            15_full_chaos_monkey
+            12_long_list_fling_memory
+            15_low_memory_chaos
         )
         for cid in "${PERF_TARGETS[@]}"; do
             if [ -f "$TARGET_DIR/scripts/subagent/${cid}.sh" ]; then

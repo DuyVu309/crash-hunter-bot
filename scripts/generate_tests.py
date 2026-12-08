@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import glob
 import os
 import sys
 
@@ -18,7 +19,7 @@ DEVICE_ID="__DEVICE_ID__"
 ADB="adb __DEVICE_PARAM__"
 PERF_PROFILER="__PERF_PROFILER__"
 ENABLE_PERF="${ENABLE_PERF:-__ENABLE_PERF__}"
-PERF_CASES="${PERF_CASES:-03_recording_service_stress,08_audio_player_timeline_seek,11_tab_switch_fury,12_oom_large_note_stress,15_full_chaos_monkey}"
+PERF_CASES="${PERF_CASES:-03_background_resume_stress,08_gesture_seek_swipe,11_tab_switch_fury,12_long_list_fling_memory,15_low_memory_chaos}"
 MUTATES_SETTINGS="__MUTATES_SETTINGS__"
 
 mkdir -p "$LOG_DIR"
@@ -113,7 +114,7 @@ echo "Dumping diagnostic logs for $CASE_ID..."
 $ADB logcat -d > "$LOG_DIR/${CASE_ID}_full_logcat.txt"
 $ADB shell dumpsys meminfo "$APP_PKG" > "$LOG_DIR/${CASE_ID}_mem_after.txt"
 $ADB shell dumpsys gfxinfo "$APP_PKG" > "$LOG_DIR/${CASE_ID}_gfx.txt"
-$ADB shell dumpsys activity activities | grep -E "Hist|TaskRecord|ActivityRecord" > "$LOG_DIR/${CASE_ID}_backstack.txt" || true
+$ADB shell dumpsys activity activities | grep -E "Hist[[:space:]]+#" > "$LOG_DIR/${CASE_ID}_backstack.txt" || true
 
 if command -v android >/dev/null 2>&1; then
   android layout ${DEVICE_ID:+--device="$DEVICE_ID"} --pretty > "$LOG_DIR/${CASE_ID}_layout.json" 2>/dev/null || true
@@ -136,16 +137,23 @@ if [ "$ENABLE_PERF" = "1" ] && [ -f "$PERF_PROFILER" ]; then
 fi
 
 # Filter logs (Tóm gọn Timber_ và các lỗi runtime nghiêm trọng)
-grep -i "Timber_\|FATAL EXCEPTION\|ANR in\|OutOfMemory\|SQLite\|StrictMode\|CancellationException\|MediaCodec\|AudioRecord\|AudioCaptureManager\|NavController\|IllegalArgument\|IllegalState" "$LOG_DIR/${CASE_ID}_full_logcat.txt" > "$LOG_DIR/${CASE_ID}_filtered.txt" || true
+grep -i "Timber_\|FATAL EXCEPTION\|ANR in\|OutOfMemory\|SQLite\|StrictMode\|CancellationException\|MediaCodec\|ExoPlayer\|Media3\|AudioRecord\|NavController\|IllegalArgument\|IllegalState" "$LOG_DIR/${CASE_ID}_full_logcat.txt" > "$LOG_DIR/${CASE_ID}_filtered.txt" || true
 
 $ADB shell am force-stop "$APP_PKG"
 echo "$CASE_ID complete."
 """
 
 
-def build_scripts(deep_links):
+def build_scripts(deep_links, secondary_activities=None):
+    secondary_act = secondary_activities[0] if secondary_activities else None
+    secondary_launch_cmd = (
+        f'$ADB shell am start -n "$APP_PKG/{secondary_act}" 2>/dev/null || $ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"'
+        if secondary_act
+        else '$ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"'
+    )
+
     scripts = {
-        "01_lifecycle": (
+        "01_lifecycle_rotation": (
             "App Lifecycle & Screen Rotation Stress",
             True,
             """$ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
@@ -164,7 +172,7 @@ for i in {1..15}; do
   sleep 1
 done""",
         ),
-        "02_monkey_stress": (
+        "02_monkey_chaos": (
             "Native ADB Monkey Chaos Crash Hunting",
             False,
             """$ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
@@ -181,36 +189,25 @@ $ADB shell monkey -p "$APP_PKG" \\
   --throttle 100 \\
   -v 5000""",
         ),
-        "03_recording_service_stress": (
-            "Foreground Service & Codec Stress",
+        "03_background_resume_stress": (
+            "Background / Foreground Lifecycle & Resume Stress",
             False,
             """$ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
 sleep 2
-$ADB shell pm grant "$APP_PKG" android.permission.RECORD_AUDIO 2>/dev/null || true
-$ADB shell pm grant "$APP_PKG" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
-
 for i in {1..10}; do
-  # Tap Record action (Bottom center)
-  $ADB shell input tap $X_CENTER $Y_BOTTOM_BAR
-  sleep 2
-  # Tap Pause/Resume
-  $ADB shell input tap $X_LEFT $Y_BOTTOM_BAR
+  # Interact on primary screen then background & resume rapidly
+  $ADB shell input tap $X_CENTER $Y_CENTER
   sleep 1
-  $ADB shell input tap $X_LEFT $Y_BOTTOM_BAR
-  sleep 2
-  # Background app while service is active
   $ADB shell input keyevent KEYCODE_HOME
-  sleep 2
-  # Reopen app
+  sleep 1
   $ADB shell monkey -p "$APP_PKG" -c android.intent.category.LAUNCHER 1
   sleep 1
-  # Tap Stop / Save
-  $ADB shell input tap $X_RIGHT $Y_BOTTOM_BAR
-  sleep 2
+  $ADB shell input swipe $X_CENTER $Y_BOTTOM $X_CENTER $Y_TOP 150
+  sleep 1
 done""",
         ),
-        "04_network_toggle_workmanager": (
-            "Network Drop during AI / Background Processing",
+        "04_network_drop_stress": (
+            "Network Drop & Recovery during Background Work",
             False,
             """$ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
 sleep 2
@@ -221,22 +218,21 @@ for i in {1..8}; do
   sleep 4
 done""",
         ),
-        "05_folder_db_io_stress": (
-            "Room Database Mutation & Concurrency Stress",
+        "05_rapid_tap_concurrency": (
+            "Rapid UI Tap & Double-Click Concurrency Stress",
             False,
             """$ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
 sleep 2
 for i in {1..15}; do
-  # Tap Add / Create action
   $ADB shell input tap $X_RIGHT $Y_TOP_BAR
-  sleep 0.5
-  $ADB shell input text "Stress_Record_$i"
+  sleep 0.15
+  $ADB shell input tap $X_RIGHT $Y_TOP_BAR
   sleep 0.3
   $ADB shell input tap $X_CENTER $Y_CENTER
-  sleep 0.5
+  sleep 0.3
 done""",
         ),
-        "06_search_ime_stress": (
+        "06_search_ime_input": (
             "Search Input & IME Keyboard Stress",
             False,
             """$ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
@@ -244,19 +240,19 @@ sleep 2
 $ADB shell input tap $X_CENTER $Y_TOP_BAR
 sleep 1
 for i in {1..5}; do
-  $ADB shell input text "Stress_Search_Query_$i"
+  $ADB shell input text "Stress_Query_$i"
   sleep 0.5
-  for j in {1..25}; do $ADB shell input keyevent 67; done
+  for j in {1..20}; do $ADB shell input keyevent 67; done
   sleep 0.2
 done
 $ADB shell input keyevent KEYCODE_BACK""",
         ),
-        "07_navigation_backstack_spam": (
-            "Compose Navigation & Fast Backstack Pop",
+        "07_nav_backstack_spam": (
+            "Navigation & Fast Backstack Pop Stress",
             False,
             """$ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
 sleep 2
-for i in {1..30}; do
+for i in {1..25}; do
   $ADB shell input tap $X_CENTER $Y_CENTER
   sleep 0.3
   $ADB shell input keyevent KEYCODE_BACK
@@ -267,8 +263,8 @@ for i in {1..30}; do
   sleep 0.2
 done""",
         ),
-        "08_audio_player_timeline_seek": (
-            "Audio Player Seekbar Dragging & Timeline State Stress",
+        "08_gesture_seek_swipe": (
+            "Horizontal Gesture / Seekbar / Pager Swipe Stress",
             False,
             """$ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
 sleep 2
@@ -277,14 +273,14 @@ sleep 2
 for i in {1..20}; do
   $ADB shell input tap $X_CENTER $Y_BOTTOM_BAR
   sleep 0.2
-  $ADB shell input swipe $X_LEFT $Y_BOTTOM $X_RIGHT $Y_BOTTOM 50
+  $ADB shell input swipe $X_LEFT $Y_BOTTOM $X_RIGHT $Y_BOTTOM 80
   sleep 0.1
-  $ADB shell input swipe $X_RIGHT $Y_BOTTOM $X_LEFT $Y_BOTTOM 50
+  $ADB shell input swipe $X_RIGHT $Y_BOTTOM $X_LEFT $Y_BOTTOM 80
   sleep 0.1
 done""",
         ),
-        "09_bottom_sheet_modal_spam": (
-            "Compose ModalBottomSheet & Dialog Stress",
+        "09_modal_sheet_spam": (
+            "ModalBottomSheet & Dialog Spam Stress",
             False,
             """$ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
 sleep 2
@@ -295,12 +291,12 @@ for i in {1..25}; do
   sleep 0.2
 done""",
         ),
-        "10_upload_worker_kill_restore": (
-            "Universal Upload WorkManager Kill & Recovery",
+        "10_process_kill_restore": (
+            "Process Force-Stop & State Restoration Stress",
             False,
             """$ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
 sleep 2
-$ADB shell input tap $X_RIGHT $Y_BOTTOM_BAR
+$ADB shell input tap $X_CENTER $Y_CENTER
 sleep 1
 $ADB shell am force-stop "$APP_PKG"
 sleep 2
@@ -308,36 +304,36 @@ $ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
 sleep 2""",
         ),
         "11_tab_switch_fury": (
-            "Multi-Tab Fast Switching",
+            "Multi-Tab Fast Switching Stress",
             False,
             """$ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
 sleep 2
 for i in {1..20}; do
-  $ADB shell input tap $((SCREEN_W * 25 / 100)) $Y_TOP_BAR
-  sleep 0.05
-  $ADB shell input tap $((SCREEN_W * 50 / 100)) $Y_TOP_BAR
-  sleep 0.05
-  $ADB shell input tap $((SCREEN_W * 75 / 100)) $Y_TOP_BAR
-  sleep 0.05
+  $ADB shell input tap $((SCREEN_W * 20 / 100)) $Y_BOTTOM_BAR
+  sleep 0.08
+  $ADB shell input tap $((SCREEN_W * 50 / 100)) $Y_BOTTOM_BAR
+  sleep 0.08
+  $ADB shell input tap $((SCREEN_W * 80 / 100)) $Y_BOTTOM_BAR
+  sleep 0.08
 done""",
         ),
-        "12_oom_large_note_stress": (
-            "Long List Fling & PSS Memory Check",
+        "12_long_list_fling_memory": (
+            "Long List Fling & PSS Memory Stress",
             False,
             """$ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
 sleep 2
 for i in {1..30}; do
-  $ADB shell input swipe $X_CENTER $Y_BOTTOM $X_CENTER $Y_TOP 50
+  $ADB shell input swipe $X_CENTER $Y_BOTTOM $X_CENTER $Y_TOP 80
   sleep 0.1
-  $ADB shell input swipe $X_CENTER $Y_TOP $X_CENTER $Y_BOTTOM 50
+  $ADB shell input swipe $X_CENTER $Y_TOP $X_CENTER $Y_BOTTOM 80
   sleep 0.1
 done""",
         ),
-        "13_paywall_back_race": (
-            "Paywall Navigation Race",
+        "13_secondary_activity_race": (
+            "Secondary Activity Launch & Back Race",
             False,
-            """for i in {1..10}; do
-  $ADB shell am start -n "$APP_PKG/com.vio.paywall.presentation.ui.PaywallActivity" 2>/dev/null || $ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
+            f"""for i in {{1..10}}; do
+  {secondary_launch_cmd}
   sleep 0.5
   $ADB shell input keyevent KEYCODE_BACK
   sleep 0.2
@@ -345,7 +341,7 @@ done""",
   sleep 0.3
 done""",
         ),
-        "14_locale_config_change": (
+        "14_config_font_scale": (
             "Theme & Font Scale Configuration Stress",
             True,
             """$ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
@@ -357,8 +353,8 @@ for i in {1..8}; do
   sleep 1
 done""",
         ),
-        "15_full_chaos_monkey": (
-            "Low Memory Killer + Chaos Monkey",
+        "15_low_memory_chaos": (
+            "Low Memory Trim + Chaos Monkey",
             False,
             """$ADB shell am start -n "$APP_PKG/$LAUNCHER_ACT"
 sleep 2
@@ -400,6 +396,7 @@ def generate(
 
     app_pkg = env_info["package_id"] or "com.example.app"
     launcher_act = env_info["launcher_activity"] or ".MainActivity"
+    secondary_acts = env_info.get("secondary_activities") or []
     active_device = env_info["device_id"] or ""
     screen_w = env_info["screen_width"]
     screen_h = env_info["screen_height"]
@@ -417,9 +414,16 @@ def generate(
     if deep_links:
         print(f"    - DeepLinks:         {', '.join(deep_links)}")
 
-    scripts = build_scripts(deep_links)
+    scripts = build_scripts(deep_links, secondary_activities=secondary_acts)
 
     os.makedirs(output_dir, exist_ok=True)
+    # Xóa các script cũ trong output_dir để tránh lẫn kịch bản của dự án/phiên bản khác
+    for old_sh in glob.glob(os.path.join(output_dir, "[0-9]*.sh")):
+        try:
+            os.remove(old_sh)
+        except OSError:
+            pass
+
     os.makedirs(os.path.join(target_dir, "logs/subagent"), exist_ok=True)
 
     for case_id, (name, mutates_settings, logic) in scripts.items():
@@ -479,7 +483,7 @@ fi
     with open(master_path, "w") as f:
         f.write(master)
     os.chmod(master_path, 0o755)
-    print(f"[*] Đã sinh xong {len(scripts)} kịch bản test trong {output_dir}/")
+    print(f"[*] Đã sinh xong {len(scripts)} kịch bản test (app-agnostic) trong {output_dir}/")
 
 
 if __name__ == "__main__":

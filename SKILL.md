@@ -48,8 +48,9 @@ bash hunt.sh -d /path/to/project --generate-only
 
 - **Engine 1 — Maestro Semantic UI (`.maestro/*.yaml`)**: Đo `dumpsys meminfo`, `dumpsys gfxinfo`, `android layout`, backstack, và tùy chọn ghi `.perfetto-trace`.
 - **Engine 2 — 16 Kịch Bản Dynamic ADB Chaos (`scripts/subagent/*.sh`)**:
-  - Tự động resolve `LAUNCHER_ACTIVITY` (không hardcode `.MainActivity`) và có `trap cleanup EXIT` để khôi phục `user_rotation` / `font_scale` và dừng Perfetto session an toàn (quan trọng với remote physical device).
-  - Khi bật `--perf`: tự động ghi `.perfetto-trace` cho các case nặng UI/render/memory (`03_recording_service_stress`, `08_audio_player_timeline_seek`, `11_tab_switch_fury`, `12_oom_large_note_stress`, `15_full_chaos_monkey`), và tự động chụp `*_heap.perfetto-trace` (`android profiler heapdump` / `java_heap_dump`) nếu `RAM Delta > 100 MB`.
+  - Tự động resolve `LAUNCHER_ACTIVITY` và secondary activities (không hardcode `.MainActivity`), có `trap cleanup EXIT` để khôi phục `user_rotation` / `font_scale` và dừng Perfetto session an toàn.
+  - Mặc định `hunt.sh` tự dọn `logs/subagent/*` và `[0-9]*.sh` cũ trước khi chạy để không trộn kết quả giữa các lần test hoặc dự án khác (dùng `--keep-logs` nếu muốn giữ log cũ).
+  - Khi bật `--perf`: tự động ghi `.perfetto-trace` cho các case nặng UI/render/memory (`03_background_resume_stress`, `08_gesture_seek_swipe`, `11_tab_switch_fury`, `12_long_list_fling_memory`, `15_low_memory_chaos`), và tự động chụp `*_heap.perfetto-trace` (`android profiler heapdump` / `java_heap_dump`) nếu `RAM Delta > 100 MB`.
 - **Phân tích bằng `trace_processor` daemon (`scripts/core/perf_profiler.py`)**:
   - Load 1 lần qua `trace_processor server unix --name <id> --daemonize`, chạy 6 kiểm tra chuẩn Google (Trace health & LMK, Startup, `App Deadline Missed` frames, Binder/Monitor contention, `D`/`S` blocked functions, Compose phase breakdown), rồi kill daemon. Tuyệt đối không export sang SQLite.
 

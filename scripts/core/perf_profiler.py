@@ -305,7 +305,8 @@ class PerfettoProfiler:
             except Exception as e:
                 result["warnings"].append(f"Check 4 (binder/contention): {e}")
 
-            # Check 5: Main-thread sleeping / D-state blocked functions (>10ms)
+            # Check 5: Main-thread uninterruptible D-state or named blocked functions (>10ms)
+            # (Exclude normal idle 'S' sleep where blocked_function is NULL)
             try:
                 rows = self._query_remote_csv(
                     session_name,
@@ -317,7 +318,8 @@ class PerfettoProfiler:
                     "JOIN thread AS t ON ts_state.utid = t.utid "
                     "JOIN process AS p ON t.upid = p.upid "
                     f"WHERE {pkg_filter_proc} AND t.is_main_thread = 1 "
-                    "AND ts_state.state IN ('D', 'S') AND ts_state.dur > 10000000 "
+                    "AND (ts_state.state = 'D' OR (ts_state.state = 'S' AND ts_state.blocked_function IS NOT NULL)) "
+                    "AND ts_state.dur > 10000000 "
                     "GROUP BY ts_state.state, ts_state.io_wait, ts_state.blocked_function "
                     "ORDER BY total_ms DESC LIMIT 8;",
                 )

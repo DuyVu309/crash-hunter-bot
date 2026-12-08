@@ -206,7 +206,7 @@ class MaestroRunner:
         # 6. Filter logcat safely in Python (avoid shell quoting pitfalls)
         pattern = re.compile(
             r"Timber_|FATAL EXCEPTION|ANR in|OutOfMemory|SQLite|StrictMode|"
-            r"CancellationException|MediaCodec|AudioRecord|AudioCaptureManager|"
+            r"CancellationException|MediaCodec|ExoPlayer|Media3|AudioRecord|"
             r"NavController|IllegalArgument|IllegalState",
             re.IGNORECASE,
         )
